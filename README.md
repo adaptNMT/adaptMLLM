@@ -1,24 +1,162 @@
-# adaptMLLM
+# adaptMLLM v2
 
-The advent of Multilingual Language Models (MLLMs) and Large Language Models (LLMs) has spawned innovation in many areas of natural language processing. Despite the exciting potential of this technology, its impact on developing high-quality Machine Translation (MT) outputs for low-resource languages remains relatively under-explored. Furthermore, an open-source application, dedicated to both fine-tuning MLLM and managing the complete MT workflow, remains unavailable. We aim to address these imbalances through the development of adaptMLLM which streamlines all processes involved in the fine-tuning of MLLMs for MT. As an open-source application, it is designed for developers, translators and end users who work in the field of MT. The application is particularly useful for new entrants to the field since the setup of the development environment is greatly simplified. Hyperparameter customisation is facilitated through an intuitive user interface and models can be evaluated using a range of metrics and deployed as a translation service within the application. As a multilingual tool, we used adaptMLLM to fine-tune models for two low-resource language pairs: English to Irish (EN<-->GA) and English to Marathi (EN<-->MR). Compared with baselines from the LoResMT2021 Shared Task, the adaptMLLM system demonstrated significant improvements. In the EN->GA direction, an improvement of 5.2 BLEU points was observed and an increase of 40.5 BLEU points was recorded in the GA->EN direction representing relative improvements of 14% and 117% respectively. Significant improvements in the translation performance of the EN<-->MR pair were also observed notably in the MR->EN direction with an increase of 21.3 BLEU points which corresponds to a relative improvement of 68%. Finally, a fine-grained human evaluation of the MLLM output on the EN->GA pair was conducted using the Multidimensional Quality Metrics and Scalar Quality Metrics error taxonomies.
+*A modernised fine-tuning and evaluation pipeline for Multilingual Language Models (MLLMs) on low-resource neural machine translation — with a Colab-first hardware profile toggle, integrated BLEU/ChrF/TER metrics, stronger decoding, and built-in explainability.*
 
-## Download paper
-[adaptMLLM: Fine-Tuning MLLMs on Low-Resource Languages with Integrated LLM Playgrounds](https://www.mdpi.com/2078-2489/14/12/638)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+[![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
+[![Transformers 4.46+](https://img.shields.io/badge/🤗%20Transformers-4.46+-orange.svg)](https://github.com/huggingface/transformers)
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/adaptNMT/adaptMLLM/blob/v2-bablu/adaptMLLM_en2ga.ipynb)
+
+---
+
+## About this branch
+
+adaptMLLM v2 is a major update to the [adaptMLLM](https://github.com/adaptNMT/adaptMLLM) framework originally developed by Séamus Lankford ([Lankford et al., 2023](https://doi.org/10.3390/info14120638)). It targets the same workflow — fine-tuning NLLB-200 on low-resource parallel corpora such as **gaHealth** (Irish ↔ English) — but rebuilt around the current Hugging Face Transformers stack (4.46+) and extended with score-boosting techniques, richer evaluation, and explainability.
+
+Both directions (EN → GA and GA → EN) are covered by the **same notebook** — set `s_lang` / `t_lang` to switch.
+
+---
+
+## What's new in v2
+
+### 🔧 Modernised dependency stack
+- **`transformers>=4.46,<5.0`** — v1 pinned `4.24`; Transformers 5.x broke `processing_class` / `eval_strategy` and is guarded against
+- **DeepSpeed removed** — no longer needed on Transformers 4.41+, and its single-GPU launcher was error-prone on Colab
+- **Version-locking cell** — capture exact working versions to Drive after a good run, restore on future runs, so a Colab package refresh can't silently break the environment
+
+### ⚙️ Hardware Profile toggle
+A single dropdown drives model size, precision, LoRA/DoRA, batch size, gradient accumulation, and optimiser choice — no more hunting through cells to reconcile settings:
+
+| Profile     | GPU                   | Model                 | Precision           | Purpose                                    |
+| ----------- | --------------------- | --------------------- | ------------------- | ------------------------------------------ |
+| `Free_T4`   | T4 (~15 GB VRAM)      | NLLB-200 600M         | 8-bit + LoRA        | Free-tier smoke test                       |
+| `Pro_Plus`  | A100 / L4 (40 GB+)    | NLLB-200 1.3B (or 3.3B) | FP16 / BF16, full FT | Full-accuracy run (paper methodology)    |
+
+Recommended workflow: smoke-test on `Free_T4`, then switch to `Pro_Plus` for the paper run.
+
+### 📊 Full evaluation harness in `compute_metrics`
+- **BLEU + ChrF + TER** reported jointly — matches the gaHealth and adaptMLLM paper conventions (BLEU in points, ChrF and TER on 0–1 scale)
+- **Early stopping** with `load_best_model_at_end` — keeps the best epoch, halts once BLEU plateaus
+- **Label smoothing** slider (0.00–0.20) — small reliable gain, curbs overfitting
+- **Beam search + length penalty** configurable at both eval and inference time
+- **LoRA / DoRA** parameter-efficient fine-tuning (DoRA = weight-decomposed LoRA, ICML'24)
+
+### 🎯 Decoding & post-training
+- **MBR / QE-reranked decoding** *(optional, novel)* — sample an n-best list and pick the sentence with the highest ChrF against the others; a stronger baseline than single-beam
+- **Checkpoint averaging (SWA-style)** *(optional)* — average the last N checkpoints and **persist to disk** (an earlier in-memory-only version was silently discarded by the next `from_pretrained` reload)
+- **Back-translation augmentation** *(optional, Tier 3)* — corpus expansion via the reverse-direction NLLB model
+
+### 🔬 Rigor & explainability
+- **COMET** *(optional)* — neural quality metric on its own 0–1 scale, reported in a separate column
+- **Bootstrap significance testing** *(optional)* — 95% confidence intervals via paired bootstrap resampling
+- **Cross-attention heatmap** *(XAI)* — which source tokens the model attended to for each generated target token
+
+### 💾 Reliability
+- **Verified Drive-save** — asserts model weights actually landed in Drive after copy, so a crash during the long save can't silently lose the run
+- **Compute-usage log** — lightweight record for Colab-credit accounting
+
+---
+
+## Validated results
+
+Reference runs on the **gaHealth** health-domain test set. Both directions were fine-tuned on `facebook/nllb-200-distilled-600M` (full fine-tune, no LoRA, 5 epochs) using the `Free_T4` profile:
+
+| Direction | Base model                          | Fine-tune       | Epochs             | Test BLEU | Test ChrF | Test TER |
+| --------- | ----------------------------------- | --------------- | ------------------ | --------- | --------- | -------- |
+| EN → GA   | `facebook/nllb-200-distilled-600M`  | Full (no LoRA)  | 5 (best: epoch 4)  | **29.71** | **0.5601**| **0.5492**|
+| GA → EN   | `facebook/nllb-200-distilled-600M`  | Full (no LoRA)  | 5 (final epoch)    | **49.98** | **0.7080**| **0.3731**|
+
+> ChrF and TER are on the 0–1 scale to match the gaHealth and adaptMLLM paper conventions; BLEU is in points.
+
+The GA → EN direction reports substantially higher scores than EN → GA, consistent with the pattern reported in the original adaptMLLM paper ([Lankford et al., 2023](https://doi.org/10.3390/info14120638)) — English is the higher-resource target and Irish morphology makes GA generation harder than GA comprehension.
+
+---
+
+## Quick start
+
+1. Open the notebook in Colab (badge above) or upload it manually
+2. Mount Google Drive and set `results_dir` (default: `exp/LLM/gaHealth`)
+3. Choose a **Hardware Profile** — start with `Free_T4`, promote to `Pro_Plus` for the full run
+4. Set the language codes:
+   - **EN → GA**: `s_lang="eng_Latn"`, `t_lang="gle_Latn"`
+   - **GA → EN**: `s_lang="gle_Latn"`, `t_lang="eng_Latn"`
+5. Upload `train.json`, `validation.json`, `test.json` (a built-in CSV → JSON converter is provided)
+6. Run cells top-to-bottom
+
+> ⚠️ **Irish language code**: FLORES+ and NLLB use `gle_Latn` for Irish. `gla_Latn` is Scottish Gaelic — a different language.
+
+---
+
+## Data format
+
+Each line in `train.json` / `validation.json` / `test.json` is a translation record:
+
+```json
+{"translation": {"eng_Latn": "Wash your hands regularly.", "gle_Latn": "Nigh do lámha go rialta."}}
+```
+
+For CSV sources, use the built-in [`hone`](https://pypi.org/project/hone/) converter cell.
+
+---
+
+## Repository structure
+
+```
+adaptMLLM/
+├── adaptMLLM_en2ga.ipynb    # v2 notebook — direction-agnostic, both EN↔GA covered
+├── README.md                # this file
+└── (existing v1 files preserved on the main branch)
+```
+
+---
 
 ## Citation
 
-```
-@Article{lankford-adaptMLLM-2023,
-AUTHOR = {Lankford, Séamus and Afli, Haithem and Way, Andy},
-TITLE = {adaptMLLM: Fine-Tuning Multilingual Language Models on Low-Resource Languages with Integrated LLM Playgrounds},
-JOURNAL = {Information},
-VOLUME = {14},
-YEAR = {2023},
-NUMBER = {12},
-ARTICLE-NUMBER = {638},
-URL = {https://www.mdpi.com/2078-2489/14/12/638},
-ISSN = {2078-2489},
-ABSTRACT = {The advent of Multilingual Language Models (MLLMs) and Large Language Models (LLMs) has spawned innovation in many areas of natural language processing. Despite the exciting potential of this technology, its impact on developing high-quality Machine Translation (MT) outputs for low-resource languages remains relatively under-explored. Furthermore, an open-source application, dedicated to both fine-tuning MLLMs and managing the complete MT workflow for low-resources languages, remains unavailable. We aim to address these imbalances through the development of adaptMLLM, which streamlines all processes involved in the fine-tuning of MLLMs for MT. This open-source application is tailored for developers, translators, and users who are engaged in MT. It is particularly useful for newcomers to the field, as it significantly streamlines the configuration of the development environment. An intuitive interface allows for easy customisation of hyperparameters, and the application offers a range of metrics for model evaluation and the capability to deploy models as a translation service directly within the application. As a multilingual tool, we used adaptMLLM to fine-tune models for two low-resource language pairs: English to Irish (EN&harr; GA) and English to Marathi (EN&harr;MR). Compared with baselines from the LoResMT2021 Shared Task, the adaptMLLM system demonstrated significant improvements. In the EN&rarr;GA direction, an improvement of 5.2 BLEU points was observed and an increase of 40.5 BLEU points was recorded in the GA&rarr;EN direction representing relative improvements of 14% and 117%, respectively. Significant improvements in the translation performance of the EN&harr;MR pair were also observed notably in the MR&rarr;EN direction with an increase of 21.3 BLEU points which corresponds to a relative improvement of 68%. Finally, a fine-grained human evaluation of the MLLM output on the EN&rarr;GA pair was conducted using the Multidimensional Quality Metrics and Scalar Quality Metrics error taxonomies. The application and models are freely available.},
-DOI = {10.3390/info14120638}
+If you use adaptMLLM v2 in your research, please cite **both** the original framework and this update.
+
+**Original framework:**
+```bibtex
+@article{lankford2023adaptmllm,
+  title     = {adaptMLLM: Fine-Tuning Multilingual Language Models on Low-Resource Languages with Integrated LLM Playgrounds},
+  author    = {Lankford, S{\'e}amus and Afli, Haithem and Way, Andy},
+  journal   = {Information},
+  volume    = {14},
+  number    = {12},
+  pages     = {638},
+  year      = {2023},
+  publisher = {MDPI},
+  doi       = {10.3390/info14120638}
 }
 ```
+
+**v2 update:**
+```bibtex
+@misc{saad2026adaptmllmv2,
+  title        = {adaptMLLM v2: A modernised fine-tuning pipeline for low-resource neural machine translation},
+  author       = {Saad, Muhammad Muneeb and Lankford, S{\'e}amus and Afli, Haithem},
+  year         = {2026},
+  month        = aug,
+  publisher    = {ADAPT Centre, Munster Technological University},
+  howpublished = {\url{https://github.com/adaptNMT/adaptMLLM/tree/v2-bablu}}
+}
+```
+
+---
+
+## Authors & acknowledgements
+
+- **Original author**: Séamus Lankford (ADAPT Centre, MTU)
+- **v2 author / maintainer**: Muhammad Muneeb Saad (ADAPT Centre, MTU) — [muhammadmuneeb.saad@mtu.ie](mailto:muhammadmuneeb.saad@mtu.ie)
+- **Supervisors**: Dr. Séamus Lankford, Dr. Haithem Afli
+
+This work is part of ongoing research at the [ADAPT Centre](https://www.adaptcentre.ie/), Munster Technological University, on low-resource neural machine translation for **Gaeilge** (Irish).
+
+---
+
+## License
+
+Released under the [MIT License](https://opensource.org/licenses/MIT) — see the notebook header for the full text.
+
+---
+
+<sub>*© 2021–2026 ADAPT Centre, DCU / MTU, Ireland.*</sub>
